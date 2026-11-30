@@ -1,102 +1,210 @@
 import express from "express";
 import fs from "fs";
-const PORT = process.env.PORT || 5000;
+import path from "path";
+import { fileURLToPath } from "url";
+
 const app = express();
+const PORT = process.env.PORT || 5000;
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = path.join(__dirname, "data");
+const FILE = path.join(DATA_DIR, "products.json");
 
 app.use((req, res, next) => {
   res.header("Access-Control-Allow-Origin", "*");
-  res.header("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS");
+  res.header(
+    "Access-Control-Allow-Methods",
+    "GET,POST,PUT,DELETE,OPTIONS"
+  );
   res.header("Access-Control-Allow-Headers", "Content-Type,Authorization");
-  if (req.method === "OPTIONS") return res.sendStatus(204);
+
+  if (req.method === "OPTIONS") {
+    return res.sendStatus(204);
+  }
+
   next();
 });
+
 app.use(express.json());
-app.use(express.urlencoded({ parse: true }));
+app.use(express.urlencoded({ extended: true }));
 
-const FILE = "./data/products.json";
-const readProducts = () => {
-  return JSON.parse(fs.readFileSync(FILE, "utf-8"));
-};
+// Make sure the data folder and JSON file exist.
+if (!fs.existsSync(DATA_DIR)) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+}
 
-const writeProducts = (products) => {
+if (!fs.existsSync(FILE)) {
+  fs.writeFileSync(FILE, "[]", "utf-8");
+}
+
+function readProducts() {
+  const contents = fs.readFileSync(FILE, "utf-8");
+  const products = JSON.parse(contents);
+
+  if (!Array.isArray(products)) {
+    throw new Error("products.json must contain a JSON array");
+  }
+
+  return products;
+}
+
+function writeProducts(products) {
   fs.writeFileSync(FILE, JSON.stringify(products, null, 2), "utf-8");
-};
+}
+
+function handleError(res, error) {
+  console.error(error);
+  return res.status(500).json({
+    message: "A server or data file error occurred",
+  });
+}
 
 app.get("/", (req, res) => {
-  res.send("Products sever running");
+  res.send("Products server running");
 });
-//Create
-app.post("/products", (req, res) => {
-  const products = readProducts();
-  const newProduct = {
-    id: products.length === 0 ? 1 : products[products.length - 1].id + 1,
-    ...req.body,
-  };
-  products.push(newProduct);
-  writeProducts(products);
-  res
-    .status(201)
-    .json({ message: "Product added successfully", data: newProduct });
-});
-//Read
-app.get("/products", (req, res) => {
-  let products = readProducts();
-  const category = req.query.category;
-  if (category) {
-    products = products.filter((prod) => prod.category === category);
-  }
-  res
-    .status(200)
-    .json({ message: "All Products feteched successfully", data: products });
-});
-//Read by ID
-app.get("/products/:id", (req, res) => {
-  const products = readProducts();
-  const product = products.find((prod) => prod.id === Number(req.params.id));
-  if (product) {
-    res.status(200).json({
-      message: "Products details feteched successfully",
-      data: product,
-    });
-  } else {
-    res.status(404).json({ message: "Product not found" });
-  }
-});
-//Update a product
-app.put("/products/:id", (req, res) => {
-  const products = readProducts();
-  const index = products.findIndex((prod) => prod.id === Number(req.params.id));
-  if (index !== -1) {
-    products[index] = { ...products[index], ...req.body };
-    writeProducts(products);
-    res.status(200).json({
-      message: "Products updated successfully",
-      data: products[index],
-    });
-  } else {
-    res.status(404).json({ message: "Product not found" });
-  }
-});
-//Delete
-app.delete("/products/:id", (req, res) => {
-  const products = readProducts();
-  const index = products.findIndex((prod) => prod.id === Number(req.params.id));
-  if (index !== -1) {
-    const product = products.splice(index, 1)[0];
-    writeProducts(products);
-    res.status(200).json({
-      message: "Products deleted successfully",
-      data: product,
-    });
-  } else {
-    res.status(404).json({ message: "Product not found" });
-  }
-});
-//404 Not found
+
+// Register the same CRUD routes under both URL prefixes.
+for (const basePath of ["/products", "/api/v1/products"]) {
+  // CREATE: add a product
+  app.post(basePath, (req, res) => {
+    try {
+      const products = readProducts();
+      const highestId = products.reduce(
+        (maxId, product) => Math.max(maxId, Number(product.id) || 0),
+        0
+      );
+
+      const newProduct = {
+        ...req.body,
+        id: highestId + 1,
+      };
+
+      products.push(newProduct);
+      writeProducts(products);
+
+      return res.status(201).json({
+        message: "Product added successfully",
+        data: newProduct,
+      });
+    } catch (error) {
+      return handleError(res, error);
+    }
+  });
+
+  // READ: get all products; optional category filter
+  app.get(basePath, (req, res) => {
+    try {
+      let products = readProducts();
+      const category = req.query.category;
+
+      if (category) {
+        products = products.filter(
+          (product) => product.category === category
+        );
+      }
+
+      return res.status(200).json({
+        message: "Products fetched successfully",
+        data: products,
+      });
+    } catch (error) {
+      return handleError(res, error);
+    }
+  });
+
+  // READ: get one product by ID
+  app.get(`${basePath}/:id`, (req, res) => {
+    try {
+      const id = Number(req.params.id);
+
+      if (!Number.isInteger(id)) {
+        return res.status(400).json({ message: "Product ID must be a number" });
+      }
+
+      const products = readProducts();
+      const product = products.find((item) => Number(item.id) === id);
+
+      if (!product) {
+        return res.status(404).json({ message: "Product not found" });
+      }
+
+      return res.status(200).json({
+        message: "Product details fetched successfully",
+        data: product,
+      });
+    } catch (error) {
+      return handleError(res, error);
+    }
+  });
+
+  // UPDATE: update a product by ID
+  app.put(`${basePath}/:id`, (req, res) => {
+    try {
+      const id = Number(req.params.id);
+
+      if (!Number.isInteger(id)) {
+        return res.status(400).json({ message: "Product ID must be a number" });
+      }
+
+      const products = readProducts();
+      const index = products.findIndex((item) => Number(item.id) === id);
+
+      if (index === -1) {
+        return res.status(404).json({ message: "Product not found" });
+      }
+
+      // Keep the existing ID even if the request body includes a different one.
+      products[index] = {
+        ...products[index],
+        ...req.body,
+        id: products[index].id,
+      };
+
+      writeProducts(products);
+
+      return res.status(200).json({
+        message: "Product updated successfully",
+        data: products[index],
+      });
+    } catch (error) {
+      return handleError(res, error);
+    }
+  });
+
+  // DELETE: delete a product by ID
+  app.delete(`${basePath}/:id`, (req, res) => {
+    try {
+      const id = Number(req.params.id);
+
+      if (!Number.isInteger(id)) {
+        return res.status(400).json({ message: "Product ID must be a number" });
+      }
+
+      const products = readProducts();
+      const index = products.findIndex((item) => Number(item.id) === id);
+
+      if (index === -1) {
+        return res.status(404).json({ message: "Product not found" });
+      }
+
+      const [deletedProduct] = products.splice(index, 1);
+      writeProducts(products);
+
+      return res.status(200).json({
+        message: "Product deleted successfully",
+        data: deletedProduct,
+      });
+    } catch (error) {
+      return handleError(res, error);
+    }
+  });
+}
+
+// Return JSON for any route that does not exist.
 app.use((req, res) => {
   res.status(404).json({ message: "Route not found" });
 });
 
 app.listen(PORT, () => {
-  console.log(`Server running at http://localhost:${PORT}`);
+  console.log(`Products server listening on port ${PORT}`);
 });
